@@ -1,0 +1,42 @@
+{
+  "name": "datachannel-file-transfer",
+  "version": "0.1.0",
+  "description": "Send files between browsers over a WebRTC RTCDataChannel, with chunking, backpressure, progress and delivery confirmation. No dependencies.",
+  "type": "module",
+  "main": "index.js",
+  "module": "index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts"
+  ],
+  "scripts": {
+    "test": "node test/run.js"
+  },
+  "keywords": [
+    "webrtc",
+    "datachannel",
+    "rtcdatachannel",
+    "file-transfer",
+    "p2p",
+    "peer-to-peer",
+    "file-sharing",
+    "browser"
+  ],
+  "author": "BESI",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/besimobai/datachannel-file-transfer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/besimobai/datachannel-file-transfer/issues"
+  },
+  "homepage": "https://github.com/besimobai/datachannel-file-transfer#readme"
+}

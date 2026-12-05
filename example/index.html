@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>datachannel-file-transfer example</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 640px; margin: 24px auto; padding: 0 16px; }
+  section { border: 1px solid #ccc; border-radius: 10px; padding: 12px 16px; margin: 12px 0; }
+  progress { width: 100%; }
+  li { margin: 4px 0; }
+</style>
+</head>
+<body>
+<h1>datachannel-file-transfer</h1>
+<p>Two WebRTC peers inside this one page, connected directly. Pick a file on either side.</p>
+
+<section><h2>Peer A</h2><input type="file" id="fileA" multiple><ul id="listA"></ul></section>
+<section><h2>Peer B</h2><input type="file" id="fileB" multiple><ul id="listB"></ul></section>
+
+<script type="module">
+  import { createFileTransfer } from '../index.js';
+
+  // Connect two peers in the same page (in a real app they are on different
+  // devices and exchange offer/answer through your signaling server).
+  const a = new RTCPeerConnection();
+  const b = new RTCPeerConnection();
+  a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate);
+  b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate);
+
+  const channelA = a.createDataChannel('files');
+  const channelB = await new Promise((resolve) => {
+    b.ondatachannel = (e) => resolve(e.channel);
+    (async () => {
+      await a.setLocalDescription(await a.createOffer());
+      await b.setRemoteDescription(a.localDescription);
+      await b.setLocalDescription(await b.createAnswer());
+      await a.setRemoteDescription(b.localDescription);
+    })();
+  });
+
+  function setup(channel, input, list) {
+    const rows = new Map();
+    const row = (key, label) => {
+      let li = rows.get(key);
+      if (!li) {
+        li = document.createElement('li');
+        li.innerHTML = '<span></span><progress max="1" value="0"></progress>';
+        li.firstChild.textContent = label;
+        list.prepend(li);
+        rows.set(key, li);
+      }
+      return li;
+    };
+    const transfer = createFileTransfer(channel, {
+      onIncoming: (info) => row('r' + info.id, '↓ ' + info.name),
+      onProgress: (p) => {
+        row((p.direction === 'send' ? 's' : 'r') + p.id, (p.direction === 'send' ? '↑ ' : '↓ ') + p.name)
+          .querySelector('progress').value = p.total ? p.bytes / p.total : 1;
+      },
+      onFile: (file, info) => {
+        const li = row('r' + info.id, '↓ ' + info.name);
+        li.querySelector('progress').remove();
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(file);
+        link.download = info.name;
+        link.textContent = ' save';
+        li.append(link);
+      },
+      onError: (err, info) => console.warn(info, err)
+    });
+    input.addEventListener('change', () => {
+      transfer.sendFiles(input.files).then(() => console.log('all delivered'));
+      input.value = '';
+    });
+  }
+
+  setup(channelA, document.getElementById('fileA'), document.getElementById('listA'));
+  setup(channelB, document.getElementById('fileB'), document.getElementById('listB'));
+</script>
+</body>
+</html>
