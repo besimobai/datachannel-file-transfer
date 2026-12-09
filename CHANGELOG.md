@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+The first release that contains the 0.3.0 changes below. Version 0.3.0 on npm was
+published by mistake from an older copy and contains the same code as 0.2.0.
+
 ## 0.3.0
 
 ### Added
