@@ -5,6 +5,11 @@ export interface FileInfo {
   type: string;
 }
 
+export interface ReceivedFileInfo extends FileInfo {
+  /** Where the received file is kept: in memory, or on disk (OPFS) with `storage: 'auto'`. */
+  stored: 'memory' | 'disk';
+}
+
 export interface Progress {
   id: number;
   name: string;
@@ -17,7 +22,7 @@ export interface TransferOptions {
   /** A file has started arriving. */
   onIncoming?: (info: FileInfo) => void;
   /** A file has fully arrived. */
-  onFile?: (file: File | Blob, info: FileInfo) => void;
+  onFile?: (file: File | Blob, info: ReceivedFileInfo) => void;
   onProgress?: (progress: Progress) => void;
   onError?: (error: Error, info?: { id: number; name: string; direction: 'send' | 'receive' }) => void;
   /** Bytes per data-channel message. Default 65536. */
@@ -28,6 +33,15 @@ export interface TransferOptions {
   bufferHigh?: number;
   /** Resume sending below this many queued bytes. Default 1 MiB. */
   bufferLow?: number;
+  /**
+   * Where incoming files are kept while they arrive. Default 'memory'.
+   * 'auto' writes files of at least `diskThreshold` bytes to disk (the Origin
+   * Private File System) as they arrive, and falls back to memory where that
+   * isn't supported.
+   */
+  storage?: 'memory' | 'auto';
+  /** With `storage: 'auto'`, files at least this big go to disk. Default 1 MiB. */
+  diskThreshold?: number;
 }
 
 export interface FileTransfer {
@@ -41,4 +55,11 @@ export interface FileTransfer {
 }
 
 export function createFileTransfer(channel: RTCDataChannel, options?: TransferOptions): FileTransfer;
+
+/**
+ * Delete every file stored on disk by `storage: 'auto'`. Files you still hold
+ * as File objects can no longer be read afterwards. Leftovers older than 24
+ * hours are also removed automatically.
+ */
+export function clearStoredFiles(): Promise<void>;
 export default createFileTransfer;

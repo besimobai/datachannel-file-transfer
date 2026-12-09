@@ -13,7 +13,8 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.once('listening', r));
 const base = 'http://127.0.0.1:' + server.address().port;
 
-const browser = await chromium.launch();
+// CHROME_PATH lets you use an installed Chrome instead of Playwright's own browser.
+const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
 const page = await browser.newPage();
 page.on('pageerror', (e) => console.error('page error:', e.message));
 await page.goto(base + '/');
@@ -33,6 +34,7 @@ async function check(name, fn) {
 await page.evaluate(async () => {
   const { createFileTransfer } = await import('/index.js');
   window.createFileTransfer = createFileTransfer;
+  window.clearStoredFiles = (await import('/index.js')).clearStoredFiles;
   window.connect = async () => {
     const a = new RTCPeerConnection(), b = new RTCPeerConnection();
     a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate);
@@ -59,6 +61,18 @@ await page.evaluate(async () => {
     }
     return new Blob(parts);
   };
+  window.listStored = async () => {
+    try {
+      const root = await navigator.storage.getDirectory();
+      const base = await root.getDirectoryHandle('datachannel-file-transfer');
+      const out = [];
+      for await (const [session, dir] of base.entries()) {
+        for await (const [name, h] of dir.entries()) out.push(name + ':' + (await h.getFile()).size);
+      }
+      return out;
+    } catch (e) { return []; }
+  };
+  window.diskReady = () => new Promise((r) => setTimeout(r, 400));
   window.digest = async (blob) => {
     const h = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
     return Array.from(new Uint8Array(h), (x) => x.toString(16).padStart(2, '0')).join('');
@@ -135,6 +149,109 @@ await check('works when attached before the channel opens', async () => {
   await sent;
   if (await got.text() !== 'hello') throw new Error('wrong content');
 });
+
+await check('fails the send when the receiver reports it could not save', async () => {
+  const { chA, chB } = await connect();
+  chB.binaryType = 'arraybuffer';
+  chB.addEventListener('message', (e) => {           // a receiver that always fails
+    if (typeof e.data === 'string' && JSON.parse(e.data).t === 'end') chB.send(JSON.stringify({ t: 'fail', id: JSON.parse(e.data).id }));
+  });
+  let reported = '';
+  const tx = createFileTransfer(chA, { onError: (err, info) => { reported = info.direction + ' ' + info.name; } });
+  const result = await tx.sendFile(new File(['hello'], 'note.txt')).then(() => 'resolved', (e) => 'rejected: ' + e.message);
+  if (!result.startsWith('rejected')) throw new Error(result);
+  if (reported !== 'send note.txt') throw new Error('onError got ' + reported);
+  if (tx.busy) throw new Error('still busy');
+  return result;
+});
+
+await check("storage 'auto' writes a big file to disk, byte for byte", async () => {
+  await clearStoredFiles();
+  const { chA, chB } = await connect();
+  let got;
+  const rx = createFileTransfer(chB, { storage: 'auto', onFile: (f, info) => { got = { f, info }; } });
+  await diskReady();
+  const blob = new File([randomBlob(30 * 1024 * 1024)], 'clip.mov', { type: 'video/quicktime' });
+  await createFileTransfer(chA).sendFile(blob);
+  if (got.info.stored !== 'disk') throw new Error('stored in ' + got.info.stored);
+  if (got.f.name !== 'clip.mov' || got.f.type !== 'video/quicktime') throw new Error('wrong name/type');
+  if (await digest(got.f) !== await digest(blob)) throw new Error('content differs');
+  const stored = await listStored();
+  if (!stored.some((s) => s.endsWith(':' + blob.size))) throw new Error('not on disk: ' + stored);
+  if (rx.busy) throw new Error('still busy');
+  return stored.join(', ');
+});
+
+await check("storage 'auto' keeps small files in memory", async () => {
+  const { chA, chB } = await connect();
+  let info;
+  createFileTransfer(chB, { storage: 'auto', onFile: (f, i) => { info = i; } });
+  await diskReady();
+  await createFileTransfer(chA).sendFile(new File([randomBlob(200 * 1024)], 'photo.jpg'));
+  if (info.stored !== 'memory') throw new Error('stored in ' + info.stored);
+});
+
+await check('deletes a half-written file when the channel closes', async () => {
+  await clearStoredFiles();
+  const { chA, chB, b } = await connect();
+  let failedName = '';
+  createFileTransfer(chB, {
+    storage: 'auto',
+    onError: (e, info) => { failedName = info.name; },
+    onProgress: (p) => { if (p.bytes > 10 * 1024 * 1024) b.close(); }
+  });
+  await diskReady();
+  await createFileTransfer(chA).sendFile(new File([randomBlob(60 * 1024 * 1024)], 'big.mp4')).catch(() => {});
+  await new Promise((r) => setTimeout(r, 800));
+  const left = await listStored();
+  if (failedName !== 'big.mp4') throw new Error('no receive error reported');
+  if (left.length) throw new Error('left on disk: ' + left);
+});
+
+await check('clearStoredFiles() removes stored files', async () => {
+  const { chA, chB } = await connect();
+  let got;
+  createFileTransfer(chB, { storage: 'auto', diskThreshold: 0, onFile: (f) => { got = f; } });
+  await diskReady();
+  await createFileTransfer(chA).sendFile(new File([randomBlob(2 * 1024 * 1024)], 'a.bin'));
+  if (!(await listStored()).length) throw new Error('nothing stored');
+  await clearStoredFiles();
+  const left = await listStored();
+  if (left.length) throw new Error('still stored: ' + left);
+});
+
+// A browser without disk support: storage 'auto' quietly uses memory.
+const page2 = await browser.newPage();
+page2.on('pageerror', (e) => console.error('page error:', e.message));
+await page2.addInitScript(() => { delete StorageManager.prototype.getDirectory; });
+await page2.goto(base + '/');
+await page2.evaluate(async () => {
+  const lib = await import('/index.js');
+  window.createFileTransfer = lib.createFileTransfer;
+});
+try {
+  const out = await page2.evaluate(async () => {
+    const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+    a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate);
+    b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate);
+    const chA = a.createDataChannel('f');
+    let got;
+    b.ondatachannel = (e) => createFileTransfer(e.channel, { storage: 'auto', onFile: (f, info) => { got = { f, info }; } });
+    const sent = createFileTransfer(chA).sendFile(new File([new Uint8Array(3 * 1024 * 1024).fill(7)], 'v.mp4'));
+    await a.setLocalDescription(await a.createOffer());
+    await b.setRemoteDescription(a.localDescription);
+    await b.setLocalDescription(await b.createAnswer());
+    await a.setRemoteDescription(b.localDescription);
+    await sent;
+    if (got.info.stored !== 'memory') throw new Error('stored in ' + got.info.stored);
+    if (got.f.size !== 3 * 1024 * 1024) throw new Error('wrong size');
+    return 'stored in memory';
+  });
+  console.log('ok  ', "storage 'auto' falls back to memory without disk support", out);
+} catch (e) {
+  failed++;
+  console.log('FAIL', "storage 'auto' falls back to memory without disk support", '\n     ', e.message.split('\n')[0]);
+}
 
 await browser.close();
 server.close();
