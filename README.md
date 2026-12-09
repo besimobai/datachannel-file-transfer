@@ -27,7 +27,7 @@ Or without a build step:
 
 ```html
 <script type="module">
-  import { createFileTransfer } from 'https://cdn.jsdelivr.net/npm/datachannel-file-transfer@0.3.0/index.js';
+  import { createFileTransfer } from 'https://cdn.jsdelivr.net/npm/datachannel-file-transfer@0.3.1/index.js';
 </script>
 ```
 
